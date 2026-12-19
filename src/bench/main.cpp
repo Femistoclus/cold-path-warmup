@@ -18,6 +18,7 @@
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <random>
 #include <string>
 #include <sys/mman.h>
 #include <sys/syscall.h>
@@ -100,11 +101,13 @@ struct TOptions
     bool SpinPause = true;
     bool WarmSyscall = false;
     bool Counters = true;
-    char CounterGroup = 'a';
+    std::string CounterGroup = "a";
     unsigned Seed = 1;
     std::string PrefetchSet = "dc";
     int PrefetchReps = 1;
     bool RandomPhase = false;
+    std::optional<uint64_t> PhaseSpanUs;
+    bool DeadlineEnd = false;
     int WarmReps = 1;
     bool CountKernel = false;
     std::string Disrupt;
@@ -138,13 +141,14 @@ TOptions ParseOptions(int argc, char** argv)
              "pf",
              "pf-reps",
              "event-phase",
+             "phase-span-us",
              "warm-reps",
              "disrupt",
              "settle-ns",
              "after-pause",
              "neighbour-counter",
              "ready"},
-            .Flags = {"no-counters", "spin-busy", "warm-syscall", "count-kernel"}});
+            .Flags = {"no-counters", "spin-busy", "warm-syscall", "count-kernel", "deadline-end"}});
     TOptions o;
     o.Cpu = static_cast<int>(args.Int("cpu", -1));
     o.Out = args.Text("out", o.Out);
@@ -160,7 +164,15 @@ TOptions ParseOptions(int argc, char** argv)
     const std::string conds =
         args.Text("conds", "hot,cold,sys,spin,spinshadow,none,empty,shadow,prewake,pfwake,pfevent,spinpf");
     o.Conditions = ParseConditions(conds);
-    o.PeriodUs = static_cast<uint64_t>(args.Int("period-us", 1000));
+    o.PeriodUs = ParseNumber<uint64_t>(args.Get("period-us").value_or("1000"));
+    if (o.Trials <= 0 || o.PeriodUs == 0 || o.PeriodUs > UINT64_MAX / 1000 ||
+        !std::ranges::all_of(o.DtMs,
+            [](int ms) {
+                return ms >= 0;
+            }))
+    {
+        throw std::invalid_argument("trials and period must be positive; dt-ms must be nonnegative");
+    }
     o.PrewakeUs = static_cast<uint64_t>(args.Int("prewake-us", 200));
     if (const auto lead = args.Get("warm-lead-us")) {
         o.LeadUs = ParseNumber<uint64_t>(*lead);
@@ -169,12 +181,21 @@ TOptions ParseOptions(int argc, char** argv)
     o.SpinPause = !args.Flag("spin-busy");
     o.WarmSyscall = args.Flag("warm-syscall");
     o.Counters = !args.Flag("no-counters");
-    const std::string group = args.Text("group", "a");
-    o.CounterGroup = group.size() == 1 && std::string_view("abcdet").contains(group[0]) ? group[0] : 'a';
+    o.CounterGroup = args.Text("group", "a");
     o.Seed = static_cast<unsigned>(args.Int("seed", 1));
     o.PrefetchSet = args.Text("pf", o.PrefetchSet);
     o.PrefetchReps = std::max(1, static_cast<int>(args.Int("pf-reps", 1)));
     o.RandomPhase = args.Text("event-phase", "grid") == "random";
+    if (const auto span = args.Get("phase-span-us")) {
+        o.PhaseSpanUs = ParseNumber<uint64_t>(*span);
+        if (!o.RandomPhase || *o.PhaseSpanUs == 0 || *o.PhaseSpanUs > UINT64_MAX / 1000) {
+            throw std::invalid_argument("--phase-span-us requires --event-phase random and a positive valid span");
+        }
+    }
+    o.DeadlineEnd = args.Flag("deadline-end");
+    if (o.DeadlineEnd && o.Counters) {
+        throw std::invalid_argument("--deadline-end requires --no-counters");
+    }
     o.WarmReps = std::max(1, static_cast<int>(args.Int("warm-reps", 1)));
     o.CountKernel = args.Flag("count-kernel");
     o.Disrupt = args.Text("disrupt", "");
@@ -231,6 +252,7 @@ struct TTrial
 {
     ECondition Condition = ECondition::Hot;
     int DtMs = 0;
+    int EventId = 0;
     uint64_t PhaseNs = 0;
     size_t Cell = NoCell;
 };
@@ -247,7 +269,7 @@ std::vector<TTrial> PlanTrials(const TOptions& options, const std::vector<size_t
         if (condition == ECondition::Dis) {
             for (const size_t cell : cells) {
                 for (int i = 0; i < options.Trials; ++i) {
-                    trials.push_back({.Condition = condition, .Cell = cell});
+                    trials.push_back({.Condition = condition, .EventId = i, .Cell = cell});
                 }
             }
             continue;
@@ -255,7 +277,7 @@ std::vector<TTrial> PlanTrials(const TOptions& options, const std::vector<size_t
         const std::vector<int> dts = HasPause(condition) ? options.DtMs : std::vector<int>{0};
         for (const int dt : dts) {
             for (int i = 0; i < options.Trials; ++i) {
-                trials.push_back({.Condition = condition, .DtMs = dt});
+                trials.push_back({.Condition = condition, .DtMs = dt, .EventId = i});
             }
         }
     }
@@ -263,7 +285,7 @@ std::vector<TTrial> PlanTrials(const TOptions& options, const std::vector<size_t
         for (const int dt : options.DtMs) {
             for (const size_t cell : cells) {
                 for (int i = 0; i < options.Trials; ++i) {
-                    trials.push_back({.Condition = condition, .DtMs = dt, .Cell = cell});
+                    trials.push_back({.Condition = condition, .DtMs = dt, .EventId = i, .Cell = cell});
                 }
             }
         }
@@ -274,7 +296,18 @@ std::vector<TTrial> PlanTrials(const TOptions& options, const std::vector<size_t
         std::swap(trials[i], trials[static_cast<size_t>(std::rand()) % (i + 1)]);
     }
     // Random phase: the event no longer lands exactly one period after the last warm-up, so it can collide with one.
-    if (options.RandomPhase) {
+    if (options.PhaseSpanUs) {
+        std::mt19937_64 rng(options.Seed);
+        const uint64_t spanNs = *options.PhaseSpanUs * 1000;
+        std::uniform_int_distribution<uint64_t> offset(0, spanNs - 1);
+        std::vector<uint64_t> offsets(options.Trials);
+        std::ranges::generate(offsets, [&] {
+            return offset(rng);
+        });
+        for (TTrial& trial : trials) {
+            trial.PhaseNs = HasPause(trial.Condition) ? offsets[trial.EventId] : 0;
+        }
+    } else if (options.RandomPhase) {
         for (TTrial& trial : trials) {
             trial.PhaseNs =
                 HasPause(trial.Condition) ? static_cast<uint64_t>(std::rand()) % (options.PeriodUs * 1000) : 0;
@@ -518,6 +551,12 @@ int Run(int argc, char** argv)
     if (neighbour) {
         line += ",nb_work";
     }
+    if (options.PhaseSpanUs || options.DeadlineEnd) {
+        line += ",event_id,offset_ns,phase_ns";
+    }
+    if (options.DeadlineEnd) {
+        line += ",late_ns,deadline_to_end_ns";
+    }
     line += '\n';
     std::fputs(line.c_str(), out.get());
 
@@ -536,7 +575,8 @@ int Run(int argc, char** argv)
         options.WarmSyscall ? "spinshadow calls getppid instead of warming; " : "",
         options.SpinPause ? "with pause" : "without pause");
     Println("event phase: {}; prewake passes: {}; counters include the kernel: {}",
-        options.RandomPhase ? "random within the period" : "on the period grid",
+        options.PhaseSpanUs ? std::format("paired random offsets below {} us", *options.PhaseSpanUs)
+                            : (options.RandomPhase ? "random within the period" : "on the period grid"),
         options.WarmReps,
         options.CountKernel ? "yes" : "no");
     Println("trials: {} ({} per cell), writing to {}", trials.size(), options.Trials, options.Out);
@@ -549,6 +589,9 @@ int Run(int argc, char** argv)
     }
 
     const uint64_t startedAt = MonotonicNs();
+    const bool verifyGroup = counters && options.CounterGroup.starts_with("bdx-");
+    const auto coverageStart = verifyGroup ? counters->Coverage() : TCounters::TCoverage{};
+    uint64_t measuredCycles = 0;
     const size_t progressStep = std::max<size_t>(1, trials.size() / 10);
     std::array<TCall, CallsAfterPause> calls{};
     for (size_t i = 0; i < trials.size(); ++i) {
@@ -564,10 +607,11 @@ int Run(int argc, char** argv)
         const uint64_t nbBefore = neighbour ? neighbour->Get() : 0;
         const TPauseResult paused = pause.Run(trial);
         const uint64_t woke = MonotonicNs();
-        const double lateUs =
-            HasPause(trial.Condition) ? static_cast<double>(static_cast<int64_t>(woke - paused.Deadline)) / 1e3 : 0.0;
+        const int64_t lateNs = static_cast<int64_t>(woke) - static_cast<int64_t>(paused.Deadline);
+        const double lateUs = HasPause(trial.Condition) ? static_cast<double>(lateNs) / 1e3 : 0.0;
         const double gapUs = paused.GapAt != 0 ? static_cast<double>(woke - paused.GapAt) / 1e3 : -1.0;
 
+        uint64_t firstEnd = 0;
         for (size_t c = 0; c < calls.size(); ++c) {
             TCounters::TValues before;
             TCounters::TValues after;
@@ -581,6 +625,9 @@ int Run(int argc, char** argv)
             }
             Consume(handler::Handle(handler::EEvent::Real, false));
             const uint64_t b = TscEnd();
+            if (options.DeadlineEnd && c == 0) {
+                firstEnd = MonotonicNs();
+            }
             if (counters) {
                 counters->Read(after);
             }
@@ -595,6 +642,9 @@ int Run(int argc, char** argv)
 
         for (size_t c = 0; c < calls.size(); ++c) {
             line.clear();
+            if (verifyGroup) {
+                measuredCycles += calls[c].Counters[0];
+            }
             std::format_to(std::back_inserter(line),
                 "{},{},{},{},{:.1f},{:.1f},{},{:.1f},{:.1f},{:.1f}",
                 i,
@@ -621,6 +671,24 @@ int Run(int argc, char** argv)
             if (neighbour) {
                 std::format_to(std::back_inserter(line), ",{}", nbWork);
             }
+            if (options.PhaseSpanUs || options.DeadlineEnd) {
+                const uint64_t gapNs = static_cast<uint64_t>(trial.DtMs) * 1'000'000 + trial.PhaseNs;
+                std::format_to(std::back_inserter(line),
+                    ",{},{},{}",
+                    trial.EventId,
+                    trial.PhaseNs,
+                    gapNs % (options.PeriodUs * 1000));
+            }
+            if (options.DeadlineEnd) {
+                if (c == 0 && HasPause(trial.Condition)) {
+                    std::format_to(std::back_inserter(line),
+                        ",{},{}",
+                        lateNs,
+                        static_cast<int64_t>(firstEnd) - static_cast<int64_t>(paused.Deadline));
+                } else {
+                    line += ",,";
+                }
+            }
             line += '\n';
             std::fputs(line.c_str(), out.get());
         }
@@ -630,6 +698,22 @@ int Run(int argc, char** argv)
                 (i + 1) * 100 / trials.size(),
                 static_cast<double>(MonotonicNs() - startedAt) / 1e9);
         }
+    }
+    if (std::fflush(out.get()) != 0 || std::ferror(out.get())) {
+        throw std::runtime_error("cannot write complete measurements to " + options.Out);
+    }
+    if (verifyGroup) {
+        const auto end = counters->Coverage();
+        const uint64_t enabled = end.Enabled - coverageStart.Enabled;
+        const uint64_t running = end.Running - coverageStart.Running;
+        if (enabled == 0 || running != enabled || measuredCycles == 0) {
+            throw std::runtime_error(
+                std::format("counter_quality=failed enabled_ns={} running_ns={} measured_cycles={}",
+                    enabled,
+                    running,
+                    measuredCycles));
+        }
+        Println("counter_quality=ok enabled_ns={} running_ns={} measured_cycles={}", enabled, running, measuredCycles);
     }
     Println("done in {:.0f} s", static_cast<double>(MonotonicNs() - startedAt) / 1e9);
     return 0;

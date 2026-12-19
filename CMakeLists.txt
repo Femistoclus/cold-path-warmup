@@ -61,6 +61,16 @@ foreach(variant IN ITEMS cpptrader synth null)
     target_link_libraries(${name} PRIVATE handler_${variant})
 endforeach()
 
+find_package(Threads REQUIRED)
+add_library(replay_input STATIC src/replay/input.cpp src/feed/recording.cpp)
+target_link_libraries(replay_input PUBLIC handler_cpptrader nlohmann_json::nlohmann_json)
+
+add_executable(replay src/replay/main.cpp src/replay/warming.cpp)
+target_link_libraries(replay PRIVATE replay_input Threads::Threads)
+
+add_executable(prefetch-ab src/bench/prefetch_ab.cpp src/bench/counters.cpp)
+target_link_libraries(prefetch-ab PRIVATE replay_input)
+
 add_executable(recv src/recv/main.cpp src/recv/journal.cpp src/recv/socket.cpp)
 target_link_libraries(recv PRIVATE handler_cpptrader)
 
@@ -141,3 +151,9 @@ endfunction()
 coldpath_synth(d64 1 1024 14)
 coldpath_synth(d64i 0 1024 14)
 coldpath_synth(d512 1 8192 18)
+
+include(CTest)
+if(BUILD_TESTING)
+    add_test(NAME replay COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/replay.py
+        $<TARGET_FILE:replay> $<TARGET_FILE:prefetch-ab>)
+endif()

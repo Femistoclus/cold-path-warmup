@@ -19,9 +19,8 @@ import statistics
 import sys
 from collections import defaultdict
 
-from analyze import DISCARD, quantile
+from analyze import DISCARD, MEASUREMENT_FIELDS, quantile
 
-FIXED_COLS = {"trial", "cond", "dt_ms", "call", "ns", "late_us", "wakes", "warm_us", "pre_ns", "gap_us", "dis", "dis_ns"}
 QS = ((.5, "p50"), (.99, "p99"), (.999, "p999"))
 
 # Reference counts of the first call after C6 (plan, section 4); dsb_uops falls 421 → 23, so it is checked as a drop.
@@ -81,7 +80,7 @@ def load(path):
                 cur = [float(r["ns"])]
                 c["calls"].append(cur)
                 for k, v in r.items():
-                    if k not in FIXED_COLS:
+                    if k not in MEASUREMENT_FIELDS:
                         c["cnt"][k].append(float(v))
             elif cur is not None:
                 cur.append(float(r["ns"]))

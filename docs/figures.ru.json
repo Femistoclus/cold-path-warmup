@@ -148,5 +148,27 @@
       {"title": "L1i · ICACHE.MISSES", "xlabel": "изменение числа промахов на вызов"}
     ],
     "series": ["4096 чтений против нуля", "A/A с нулевой дозой"]
+  },
+  "bitstamp_hybrid": {
+    "title": "На общем feed Hybrid снизил p99 в каждом блоке",
+    "subtitle": "Bitstamp replay, LTC/BTC. Вправо — быстрее среднего двух spin.",
+    "panels": [
+      {"title": "Весь feed", "xlabel": "экономия p99, нс"},
+      {"title": "Только LTC/BTC", "xlabel": "экономия p99, нс"}
+    ],
+    "block": "Блок",
+    "series": ["Hybrid", "Повтор реальных событий"]
+  },
+  "bitstamp_addresses": {
+    "title": "Готовый список адресов сокращает время прогрева",
+    "subtitle": "Фиксированный стакан LTC/BTC, вытеснение данными. Среднее по шести запускам.",
+    "panels": ["Подготовка, нс", "Обработка, нс"],
+    "arms": {"A": "Список без prefetch", "C": "Обход без prefetch", "D": "Обход + prefetch", "B": "Список + prefetch"}
+  },
+  "nasdaq_warming": {
+    "title": "После shadow меньше промахов выборки кода",
+    "subtitle": "Nasdaq bench, пауза 10 мс, T = 400 мкс. Среднее число событий на первый вызов.",
+    "panels": ["ICACHE.MISSES", "Попадания в STLB, 4 КиБ"],
+    "modes": {"spin": "spin", "spinshadow": "shadow", "spinpf": "prefetch"}
   }
 }

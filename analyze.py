@@ -5,8 +5,8 @@ Everything is measured on the first call after the pause; calls 2–8 give the w
 
 Main metrics:
   - Penalty = p50(mode) − p50(hot), ns, with a bootstrap 95% CI.
-  - Event → end of first call = wake-up lateness + first call, µs: what the system pays from the
-    moment the event should have started being processed.
+  - Event → end of first call: direct monotonic interval from the scheduled event to first-call
+    completion when recorded, otherwise the estimate from wake-up lateness plus first-call duration.
 Auxiliary:
   - Penalty ratio = p50(mode) / p50(hot); shown only next to the absolute penalty.
   - Share of the penalty removed by warm-up = (empty − shadow) / (empty − hot), and the same for
@@ -30,6 +30,8 @@ from collections import defaultdict
 
 DISCARD = 50  # leading trials dropped: the harness itself is warming up
 BOOT = 400    # bootstrap resamples
+MEASUREMENT_FIELDS = {"trial", "cond", "dt_ms", "call", "ns", "late_us", "wakes", "warm_us", "pre_ns", "gap_us",
+                      "dis", "dis_ns", "nb_work", "event_id", "offset_ns", "phase_ns", "late_ns", "deadline_to_end_ns"}
 REF = ("hot", "cold", "sys")                  # modes without a pause
 PAUSE = ("spin", "spinshadow", "spinpf", "none", "empty", "shadow", "prewake", "pfwake", "pfevent")   # modes with pause Δt
 NAME = {"hot": "hot", "cold": "64 MB data eviction", "sys": "kernel entry (getppid)",
@@ -55,7 +57,7 @@ def cycle_scale(path):
     then time comes from cycles; the scale is the average over the run, where TSC steps average out."""
     with open(path) as f:
         header = f.readline().strip().split(",")
-    if "cycles" not in header or "ref_cycles" in header or "l1d_miss" in header:
+    if set(header) - MEASUREMENT_FIELDS != {"cycles"}:
         return None
     total_ns = total_cycles = 0.0
     with open(path) as f:
@@ -91,7 +93,7 @@ def load(path):
             if call == 1:
                 first[key].append(us)
                 for k, v in r.items():
-                    if k not in ("trial", "cond", "dt_ms", "call", "ns", "dis"):
+                    if v != "" and k not in ("trial", "cond", "dt_ms", "call", "ns", "dis"):
                         extra[key][k].append(float(v))
     return first, curve, extra
 
@@ -99,6 +101,12 @@ def load(path):
 def diff(x, hot, q):
     """Penalty at quantile q, µs."""
     return quantile(x, q) - quantile(hot, q)
+
+
+def completion_us(fields, first):
+    if "deadline_to_end_ns" in fields:
+        return [ns / 1000 for ns in fields["deadline_to_end_ns"]]
+    return [late + call_us for late, call_us in zip(fields["late_us"], first)]
 
 
 def removed(hot, empty, shadow, p):
@@ -163,14 +171,17 @@ def report(path):
             x = first.get((c, dt))
             if not x:
                 continue
-            late = extra[(c, dt)]["late_us"]
-            e2e = [l + f for l, f in zip(late, x)]
+            fields = extra[(c, dt)]
+            late = [ns / 1000 for ns in fields["late_ns"]] if "late_ns" in fields else fields["late_us"]
+            e2e = completion_us(fields, x)
+            digits = 3 if "deadline_to_end_ns" in fields else 1
             ratio = f"{quantile(x, .5) / quantile(hot, .5):5.1f}" if hot else "  —"
             pen = penalty_ns(x, hot) if hot else "—"
             c999 = f" {p999(x):>10}" if wide else ""
-            e999 = f" / {p999(e2e, 1)}" if wide else ""
+            e999 = f" / {p999(e2e, digits)}" if wide else ""
             p(f"  {NAME[c]:<26} {quantile(x, .5):9.3f} {quantile(x, .9):9.3f} {p99(x):>9}{c999} {ratio} | {pen:>24} | "
-              f"{quantile(late, .5):18.1f} | {quantile(e2e, .5):.1f} / {quantile(e2e, .9):.1f} / {p99(e2e, 1)}{e999}")
+              f"{quantile(late, .5):18.{digits}f} | {quantile(e2e, .5):.{digits}f} / "
+              f"{quantile(e2e, .9):.{digits}f} / {p99(e2e, digits)}{e999}")
         p("")
 
     # Each warm-up mode against its own no-warm-up baseline.
@@ -208,8 +219,7 @@ def report(path):
                 p(f"  {NAME[c]:<26}" + "".join(f"{quantile(curve[(c, d)][i], .5):7.3f}" for i in range(1, 9)))
         p("")
 
-        cnt_fields = [k for k in extra[("hot", 0)]
-                      if k not in ("late_us", "wakes", "warm_us", "pre_ns", "gap_us", "dis_ns", "nb_work")]
+        cnt_fields = [k for k in extra[("hot", 0)] if k not in MEASUREMENT_FIELDS]
         if cnt_fields:
             p(f"CPU counters, 1st call, mean (Δt = {dt} ms)")
             freq = "cycles" in cnt_fields and "ref_cycles" in cnt_fields
@@ -223,8 +233,7 @@ def report(path):
 
         x_none = first.get(("none", dt))
         if hot and x_none:
-            late = extra[("none", dt)]["late_us"]
-            e2e = [l + f for l, f in zip(late, x_none)]
+            e2e = completion_us(extra[("none", dt)], x_none)
             line = (f"Summary: after {dt} ms of sleep the first call is {1000 * diff(x_none, hot, .5):.0f} ns slower "
                     f"than hot at p50 ({quantile(x_none, .5) / quantile(hot, .5):.1f}x); event → end of first call "
                     f"{quantile(e2e, .5):.1f} us at p50.")

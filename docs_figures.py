@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Simple figures for docs/shadow.md and docs/prefetch.md: one message each, no legend boxes.
+"""Simple figures for the experiment reports: one message each, no legend boxes.
 
 Every piece of on-canvas text (titles, axis labels, series labels, notes) comes from docs/figures.ru.json;
 this file holds no Russian text. Inputs and run selection are those of figures.py and iso.py:
@@ -12,6 +12,7 @@ this file holds no Russian text. Inputs and run selection are those of figures.p
   counters_c6.png     counters after C6 left by prefetch and prewake, % of sleep       (figures.fig06 runs)
   prefetch_sleep.png  penalty after C3 / C6: sleep, pfwake, prewake                    (figures.fig05 runs)
   *_broadwell.png and shadow_target_replay.png  verified per-block data              (docs/broadwell.json)
+  bitstamp_hybrid.png, bitstamp_addresses.png, nasdaq_warming.png           (docs/broadwell.json)
 
 Penalty = p50(first call after the pause) − p50(hot call of the same run), ns. The values each figure
 draws are printed, to be checked against the numbers in the documents.
@@ -587,11 +588,63 @@ def fig_active_dose_broadwell(t, out):
     save(fig, name + ".png", out)
 
 
+def fig_bitstamp_hybrid(t, out):
+    name = "bitstamp_hybrid"
+    rows = broadwell_rows(name)
+    labels = [f'{t["block"]} {row["block"]}' for row in rows]
+    fig, axes = broadwell_canvas(t, labels, height=5.75, left=1.05)
+    colors = [F.col("pfwake"), F.col("spin")]
+    for scope, ax in zip(("all", "one"), axes):
+        keys = (f"{scope}_hybrid_ns", f"{scope}_replay_ns")
+        horizontal_values(ax, rows, list(zip(keys, colors)), limits=(-320, 280))
+        ax.set_xticks([-300, -200, -100, 0, 100, 200])
+    series_key(fig, colors, t["series"])
+    save(fig, name + ".png", out)
+
+
+def fig_bitstamp_addresses(t, out):
+    name = "bitstamp_addresses"
+    rows = broadwell_rows(name)
+    fig, axes = canvas(t, 4.35, 2, left=2.76, right=.32, bottom=.61, panel_titles=True, wspace=.27, grid="x")
+    axes[0].set_yticks(range(len(rows)), [t["arms"][r["arm"]] for r in rows])
+    colors = {"A": F.col("empty"), "C": F.col("spin"), "D": F.col("pfwake"), "B": F.col("spinpf")}
+    panels = [("warm_ns", 3150, [0, 1000, 2000, 3000], 0), ("handler_ns", 760, [0, 200, 400, 600], 1)]
+    for ax, title, (metric, limit, ticks, digits) in zip(axes, t["panels"], panels):
+        ax.set_title(title)
+        ax.set_xlim(0, limit)
+        ax.set_xticks(ticks)
+        ax.set_ylim(len(rows) - .45, -.55)
+        ax.axvline(0, color=AXIS)
+        values = [r[metric] for r in rows]
+        ax.barh(range(len(rows)), values, height=.54, color=[colors[r["arm"]] for r in rows])
+        for i, v in enumerate(values):
+            ax.annotate(fnum(v, digits), (v, i), xytext=(4, 0), textcoords="offset points",
+                        va="center", color=INK, fontsize=11.5)
+    save(fig, name + ".png", out)
+
+
+def fig_nasdaq_warming(t, out):
+    name = "nasdaq_warming"
+    rows = broadwell_rows(name)
+    fig, axes = canvas(t, 4.2, 2, left=.64, right=.24, bottom=.56, panel_titles=True, wspace=.19, sharey=False)
+    colors = [F.col(r["mode"]) for r in rows]
+    labels = [t["modes"][r["mode"]] for r in rows]
+    for ax, title, key, limit in zip(axes, t["panels"], ("ic_miss", "dtlb_stlb_hit_4k"), (30, 50)):
+        bars(ax, range(len(rows)), [r[key] for r in rows], colors, labels, fmt=lambda v: fnum(v, 1), width=.54)
+        ax.set_title(title)
+        ax.set_ylim(0, limit)
+        ax.set_yticks(range(0, limit + 1, 10))
+        zero_line(ax)
+    save(fig, name + ".png", out)
+
+
 # ---------------------------------------------------------------- main
 FIGS = [("period", fig_period), ("size", fig_size), ("online_system", fig_online), ("tick", fig_tick),
         ("l3_neighbour", fig_l3), ("counters_c6", fig_counters), ("prefetch_sleep", fig_prefetch_sleep),
         ("shadow_target_replay", fig_shadow_target_replay), ("prefetch_broadwell", fig_prefetch_broadwell),
-        ("cat_broadwell", fig_cat_broadwell), ("active_dose_broadwell", fig_active_dose_broadwell)]
+        ("cat_broadwell", fig_cat_broadwell), ("active_dose_broadwell", fig_active_dose_broadwell),
+        ("bitstamp_hybrid", fig_bitstamp_hybrid), ("bitstamp_addresses", fig_bitstamp_addresses),
+        ("nasdaq_warming", fig_nasdaq_warming)]
 
 
 def main():

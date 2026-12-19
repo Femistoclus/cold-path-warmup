@@ -7,6 +7,8 @@
 | [docs/shadow.md](docs/shadow.md) | shadow execution, то есть прогон обработчика в режиме dry run. В цикле, через сон и на реальном потоке, с ценой и хвостами |
 | [docs/prefetch.md](docs/prefetch.md) | программный prefetch кода и данных. Что он возвращает и когда он выгоднее shadow execution |
 | [docs/baselines.md](docs/baselines.md) | выделенное ядро, Intel CAT и контроль C-states |
+| [docs/replay.md](docs/replay.md) | редкая пара на общем feed, повтор реальных событий, Lazy prefetch и Hybrid |
+| [structure-tools/](structure-tools/README.md) | сниппеты для кешей, TLB и предсказателей, аппаратные счётчики и методика измерения |
 
 ## Метрики и термины
 

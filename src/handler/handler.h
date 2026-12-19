@@ -47,6 +47,9 @@ bool Shadow();
 uint64_t RealSignals();
 std::optional<TBookSummary> Summary();
 uint64_t BookHash();
+uint64_t FinalOrderHash();
+void EnableResponseAudit();
+uint64_t ResponseHash();
 size_t LivePrefetch(std::span<const void*> out);
 
 } // namespace coldpath::handler

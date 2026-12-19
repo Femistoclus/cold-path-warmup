@@ -6,6 +6,7 @@
 #include "common/itch.h"
 #include "common/print.h"
 #include "handler/load.h"
+#include "handler/replay.h"
 #include "trader/matching/market_manager.h"
 #include "trader/providers/nasdaq/itch_handler.h"
 
@@ -48,6 +49,8 @@ public:
     uint64_t Checksum = 0;
     uint64_t Signals = 0;
     uint64_t RealSignals = 0;
+    bool Audit = false;
+    uint64_t RealResponseHash = 1469598103934665603ULL;
 #if COLDPATH_LOAD
     int64_t LastSignal = 0;
 #endif
@@ -71,6 +74,9 @@ protected:
         ++Signals;
         if (!DryRun) {
             ++RealSignals;
+            if (Audit) {
+                RealResponseHash = (RealResponseHash ^ static_cast<uint64_t>(signal)) * 1099511628211ULL;
+            }
         }
         if (!DryRun && signal > 0) {
             Sent_[SentCount_++ & 1023U] = signal;
@@ -253,11 +259,7 @@ private:
 };
 
 // Fixed-size event (55 bytes): it occupies the same cache lines on every call.
-struct TEvent
-{
-    std::array<uint8_t, 36> Add;
-    std::array<uint8_t, 19> Delete;
-};
+using TEvent = TProbe;
 
 // Plain globals rather than function-local statics: no guard check in the measured code.
 TStrategy Strategy;
@@ -580,6 +582,58 @@ uint64_t ProcessMessage(std::span<const uint8_t> message)
     return Strategy.Checksum;
 }
 
+struct TMirror::TState
+{
+    TStrategy Strategy;
+    MarketManager Market{Strategy};
+    TFeed Feed{Market};
+};
+
+TMirror::TMirror(uint16_t target)
+    : State_(std::make_unique<TState>())
+{
+    State_->Strategy.Watch = target;
+    State_->Strategy.DryRun = true;
+}
+
+TMirror::~TMirror() = default;
+
+void TMirror::Apply(std::span<const uint8_t> message)
+{
+    if (!State_->Feed.ProcessMessage(const_cast<uint8_t*>(message.data()), message.size()) || State_->Feed.Errors) {
+        throw std::runtime_error("invalid mirror message");
+    }
+}
+
+bool TMirror::MatchesLiveSignals() const
+{
+    return State_->Strategy.Signals == Strategy.RealSignals && State_->Strategy.Checksum == Strategy.Checksum;
+}
+
+void CheckFeed()
+{
+    if (Feed.Errors || Strategy.Watch == NoSymbol) {
+        throw std::runtime_error("invalid replay or missing watched symbol");
+    }
+}
+
+TProbe MakeProbe()
+{
+    const OrderBook* book = WatchedBook();
+    if (!book) {
+        throw std::runtime_error("probe requires a two-sided book");
+    }
+    return MakeEvent(book->symbol(), ShadowRef, static_cast<uint32_t>(book->best_bid()->Price), Feed.LastTs);
+}
+
+void RunProbe(const TProbe& probe)
+{
+    Strategy.DryRun = true;
+    Process(probe.Add);
+    Process(probe.Delete);
+    Strategy.DryRun = false;
+}
+
 bool Shadow()
 {
     const OrderBook* book = WatchedBook();
@@ -600,6 +654,49 @@ bool Shadow()
 uint64_t RealSignals()
 {
     return Strategy.RealSignals;
+}
+
+void EnableResponseAudit()
+{
+    Strategy.Audit = true;
+}
+
+uint64_t ResponseHash()
+{
+    return Strategy.RealResponseHash;
+}
+
+uint64_t FinalOrderHash()
+{
+    uint64_t hash = 1469598103934665603ULL;
+    const auto mix = [&hash](uint64_t word) {
+        hash = (hash ^ word) * 1099511628211ULL;
+    };
+    for (const OrderBook* book : Market.order_books()) {
+        if (!book) {
+            continue;
+        }
+        mix(book->symbol().Id);
+        const auto levels = [&](const auto& side) {
+            for (const auto& level : side) {
+                mix(level.Price);
+                mix(level.TotalVolume);
+                mix(level.Orders);
+                for (const OrderNode& order : level.OrderList) {
+                    mix(order.Id);
+                    mix(order.Quantity);
+                    mix(order.ExecutedQuantity);
+                    mix(order.LeavesQuantity);
+                }
+            }
+        };
+        levels(book->bids());
+        mix(0xB1D5);
+        levels(book->asks());
+        mix(0xA5C5);
+    }
+    mix(Market.orders().size());
+    return hash;
 }
 
 std::optional<TBookSummary> Summary()
