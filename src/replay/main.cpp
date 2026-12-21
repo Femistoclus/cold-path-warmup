@@ -1,12 +1,15 @@
 #include "common/args.h"
 #include "handler/handler.h"
+#include "replay/fresh.h"
 #include "replay/input.h"
 #include "replay/queue.h"
+#include "replay/waker.h"
 #include "replay/warming.h"
 
 #include <algorithm>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <thread>
 
 namespace coldpath::replay {
@@ -98,12 +101,25 @@ void Measure(const TInput& input, TWarming& policy, const TArgs& args, TJson& re
     }
     const bool warm = result.at("mode") != "spin";
     const auto period = us * 1000;
+    const auto wakeUs = args.Int("wake-dram-us", 0);
+    std::optional<TWaker> waker;
+    if (wakeUs) {
+        if (wakeUs < 100) {
+            throw std::invalid_argument("--wake-dram-us must be at least 100");
+        }
+        waker.emplace(wakeUs * 1000);
+    }
+    uint64_t wakePaid = 0;
     Pin(consumer);
     std::vector<TSample> samples(input.Packets.size());
     TQueue queue;
     std::atomic<uint64_t> launch{0};
     std::atomic<int> ready{0};
     size_t maxQueue = 0;
+    std::optional<TFreshCopies> fresh;
+    if (args.Flag("fresh")) {
+        fresh.emplace();
+    }
     std::jthread sender([&](std::stop_token stop) {
         try {
             Pin(producer);
@@ -119,13 +135,23 @@ void Measure(const TInput& input, TWarming& policy, const TArgs& args, TJson& re
         size_t tail = 0;
         for (const auto& p : input.Packets) {
             const auto deadline = start + (p.TimeNs - input.Block.FirstNs);
-            while (Now() < deadline && !stop.stop_requested()) {
+            const TPacket* give = &p;
+            if (fresh) {
+                while (queue.Depth(tail) + 2 > TFreshCopies::Count && !stop.stop_requested()) {
+                    Pause();
+                }
+                give = &fresh->Prepare(p, tail);
+            }
+            for (auto t = Now(); t < deadline && !stop.stop_requested(); t = Now()) {
+                if (fresh) {
+                    fresh->Touch(*give, t, deadline);
+                }
                 Pause();
             }
             if (stop.stop_requested()) {
                 return;
             }
-            const auto depth = queue.Push(p, tail++);
+            const auto depth = queue.Push(*give, tail++);
             if (!depth) {
                 ready.store(-1);
                 return;
@@ -141,6 +167,9 @@ void Measure(const TInput& input, TWarming& policy, const TArgs& args, TJson& re
     }
     const auto start = Now() + 10'000'000;
     launch.store(start);
+    if (waker) {
+        waker->Start(start);
+    }
     uint64_t due = start + period, lastWarm = 0, paid = 0, attempts = 0, runs = 0;
     for (size_t i = 0; i < samples.size(); ++i) {
         while (queue.Empty(i)) {
@@ -148,6 +177,9 @@ void Measure(const TInput& input, TWarming& policy, const TArgs& args, TJson& re
                 throw std::runtime_error("SPSC overflow");
             }
             const auto t = Now();
+            if (waker && waker->Poll(t)) {
+                wakePaid += Now() - t;
+            }
             if (warm && t >= due) {
                 const auto before = policy.Runs;
                 policy.Warm();
@@ -187,6 +219,10 @@ void Measure(const TInput& input, TWarming& policy, const TArgs& args, TJson& re
     sender.join();
     result["max_queue"] = maxQueue;
     result["period_us"] = us;
+    if (waker) {
+        result["dram_wakes"] = waker->Reads;
+        result["dram_wake_ns"] = wakePaid;
+    }
     result["producer"] = producer;
     result["consumer"] = consumer;
     Summarize(samples, start, args.Text("out", ""), result);
@@ -196,8 +232,20 @@ void Run(int argc, char** argv)
 {
     const TArgs args(argc,
         argv,
-        {{"recording", "watch", "block", "scope", "mode", "seconds", "period-us", "producer", "consumer", "out"},
-            {"audit"}});
+        {{"recording",
+             "watch",
+             "block",
+             "scope",
+             "mode",
+             "seconds",
+             "period-us",
+             "producer",
+             "consumer",
+             "out",
+             "wake-dram-us",
+             "itch",
+             "from"},
+            {"audit", "fresh"}});
     const auto watch = args.Text("watch", "ltcbtc");
     const auto scope = args.Text("scope", "all");
     const auto name = args.Text("mode", "spin");
@@ -205,18 +253,26 @@ void Run(int argc, char** argv)
     const auto block = ParseNumber<size_t>(args.Get("block").value_or("1"));
     const auto seconds = ParseNumber<uint64_t>(args.Get("seconds").value_or("0"));
     const bool audit = args.Flag("audit");
-    if (!args.Positional().empty() || !args.Get("recording") || (scope != "one" && scope != "all") ||
-        (audit && args.Get("out")))
+    const auto day = args.Text("itch", "");
+    if (!args.Positional().empty() || args.Get("recording").has_value() == !day.empty() || (!day.empty() && !seconds) ||
+        (scope != "one" && scope != "all") || (audit && args.Get("out")))
     {
-        throw std::invalid_argument("replay --recording FILE [--scope all|one] [--mode MODE] (--audit | --producer CPU "
+        throw std::invalid_argument("replay (--recording FILE | --itch FILE --from SECOND --seconds N) [--scope "
+                                    "all|one] [--mode MODE] (--audit | --producer CPU "
                                     "--consumer CPU [--out CSV])");
     }
-    CheckOutput(args.Text("recording", ""), args.Text("out", ""));
+    CheckOutput(day.empty() ? args.Text("recording", "") : day, args.Text("out", ""));
     if (audit) {
         handler::EnableResponseAudit();
     }
-    TInput input(args.Text("recording", ""), block, watch, scope == "one");
-    input.ReadPackets(seconds);
+    if (!day.empty() && mode == EMode::Replay) {
+        throw std::invalid_argument("--mode replay needs the snapshot of a recording");
+    }
+    auto input = day.empty() ? TInput(args.Text("recording", ""), block, watch, scope == "one")
+                             : TInput::Nasdaq(day, watch, args.Int("from", 0) * 1'000'000'000, seconds, scope == "one");
+    if (day.empty()) {
+        input.ReadPackets(seconds);
+    }
     TWarming policy(input, mode, audit);
     TJson result = {{"watch", watch},
         {"block", block},

@@ -68,6 +68,12 @@ target_link_libraries(replay_input PUBLIC handler_cpptrader nlohmann_json::nlohm
 add_executable(replay src/replay/main.cpp src/replay/warming.cpp)
 target_link_libraries(replay PRIVATE replay_input Threads::Threads)
 
+add_executable(replay-parts src/replay/parts.cpp src/replay/code_lines.cpp src/bench/counters.cpp)
+target_link_libraries(replay-parts PRIVATE replay_input Threads::Threads)
+
+add_executable(dram src/bench/dram.cpp)
+target_link_libraries(dram PRIVATE coldpath_common)
+
 add_executable(prefetch-ab src/bench/prefetch_ab.cpp src/bench/counters.cpp)
 target_link_libraries(prefetch-ab PRIVATE replay_input)
 

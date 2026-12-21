@@ -170,5 +170,91 @@
     "subtitle": "Nasdaq bench, пауза 10 мс, T = 400 мкс. Среднее число событий на первый вызов.",
     "panels": ["ICACHE.MISSES", "Попадания в STLB, 4 КиБ"],
     "modes": {"spin": "spin", "spinshadow": "shadow", "spinpf": "prefetch"}
+  },
+  "penalty_parts": {
+    "title": "Две трети штрафа — выборка кода и предсказание переходов",
+    "subtitle": "Bitstamp replay, LTC/BTC, событие после паузы от 1 мс. Весь штраф ≈ 300 нс.",
+    "parts": {
+      "front": "Выборка кода\nи branch predictor",
+      "order": "Данные новой заявки\nи передача сообщения",
+      "prefetch": "Код и данные,\nкоторые возвращает prefetch"
+    },
+    "value": "{v} нс"
+  },
+  "first_call_restore": {
+    "title": "Prefetch почти не помогает, прогон обработчика помогает",
+    "subtitle": "Время обработчика, нс. За 10 мкс до события восстанавливаем что-то одно.",
+    "arms": {
+      "base": "Ничего",
+      "tlb": "TLB",
+      "data": "Данные",
+      "code": "Код",
+      "both": "Код + данные",
+      "full": "Shadow execution",
+      "hot": "Горячий вызов"
+    }
+  },
+  "first_call_counters": {
+    "title": "Shadow execution возвращает то, что не может prefetch",
+    "subtitle": "Среднее число событий на первый вызов",
+    "events": {
+      "baclears": "Re-steers\n(BTB)",
+      "br_miss": "Branch\nmisses",
+      "ic_miss": "Промахи\nL1i",
+      "stlb": "Промахи\nL1 dTLB"
+    },
+    "series": [
+      "без прогрева",
+      "shadow execution"
+    ]
+  },
+  "dram_threshold": {
+    "title": "DRAM засыпает через 0,87 мс тишины",
+    "subtitle": "Одиночное чтение из памяти после паузы, Xeon E5-2650L v4",
+    "xlabel": "пауза, мс",
+    "ylabel": "медленные чтения, %",
+    "series": [
+      "тихая машина",
+      "память не засыпает"
+    ],
+    "edge": "0,87 мс"
+  },
+  "dram_events": {
+    "title": "На реальных событиях порог тот же",
+    "subtitle": "Bitstamp replay, LTC/BTC. Соседнее ядро изредка читает память.",
+    "xlabel": "сколько прошло с последнего чтения памяти, мс",
+    "ylabel": "медленные события, %"
+  },
+  "dram_awake": {
+    "title": "Если не давать памяти уснуть, p99 падает на треть",
+    "subtitle": "Bitstamp replay, весь feed. Среднее по шести повторам.",
+    "panels": [
+      "Медленные события после тишины, %",
+      "p99 LTC/BTC, нс"
+    ],
+    "modes": {
+      "spin": "spin",
+      "helper": "читает\nдругое ядро",
+      "self": "читает\nсам поток"
+    }
+  },
+  "shadow_age": {
+    "title": "Прогрев стареет за 50 мкс",
+    "subtitle": "Xeon E5-2650L v4, bench. Насколько shadow execution ускорил первый вызов, нс",
+    "xlabel": "сколько прошло с последнего прогрева, мкс"
+  },
+  "structures": {
+    "title": "Дороже всего потерять L3, BTB и TLB",
+    "subtitle": "Intel i7-8700, bench. Портим одну структуру прямо перед событием, штраф p50, нс",
+    "names": {
+      "l3": "L3",
+      "branch_ind": "Indirect predictor (IBPB)",
+      "btb": "BTB",
+      "dtlb": "TLB данных",
+      "l2": "L2",
+      "itlb": "TLB кода",
+      "l1d": "L1d",
+      "branch_dir": "Direction predictor"
+    }
   }
 }

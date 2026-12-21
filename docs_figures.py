@@ -13,6 +13,8 @@ this file holds no Russian text. Inputs and run selection are those of figures.p
   prefetch_sleep.png  penalty after C3 / C6: sleep, pfwake, prewake                    (figures.fig05 runs)
   *_broadwell.png and shadow_target_replay.png  verified per-block data              (docs/broadwell.json)
   bitstamp_hybrid.png, bitstamp_addresses.png, nasdaq_warming.png           (docs/broadwell.json)
+  penalty_parts.png, first_call_*.png, dram_*.png, shadow_age.png           (docs/broadwell.json)
+  structures.png      penalty after one spoiled structure, i7-8700, dis.sh           (docs/broadwell.json)
 
 Penalty = p50(first call after the pause) − p50(hot call of the same run), ns. The values each figure
 draws are printed, to be checked against the numbers in the documents.
@@ -638,13 +640,160 @@ def fig_nasdaq_warming(t, out):
     save(fig, name + ".png", out)
 
 
+def fig_penalty_parts(t, out):
+    name = "penalty_parts"
+    rows = broadwell_rows(name)
+    fig, (ax,) = canvas(t, 4.0, left=2.75, right=.9, bottom=.35, grid=None)
+    values = [r["ns"] for r in rows]
+    ax.barh(range(len(rows)), values, height=.56, color=[F.col("spin")] + [REF] * (len(rows) - 1))
+    for i, v in enumerate(values):
+        ax.annotate(t["value"].format(v=fnum(v)), (v, i), xytext=(8, 0), textcoords="offset points", va="center",
+                    fontsize=15, weight="bold" if i == 0 else "normal", color=INK)
+    ax.set_yticks(range(len(rows)), [t["parts"][r["part"]] for r in rows], fontsize=13)
+    ax.set_ylim(len(rows) - .5, -.5)
+    ax.set_xlim(0, max(values))
+    ax.set_xticks([])
+    ax.spines["bottom"].set_visible(False)
+    save(fig, name + ".png", out)
+
+
+def fig_structures(t, out):
+    name = "structures"
+    rows = broadwell_rows(name)
+    fig, (ax,) = canvas(t, 5.0, left=2.45, right=.8, bottom=.3, grid=None)
+    for i, r in enumerate(rows):
+        ax.barh(i, r["penalty_ns"], height=.62, color=F.col("spin"))
+        ax.annotate(fnum(r["penalty_ns"]), (r["penalty_ns"], i), xytext=(7, 0), textcoords="offset points",
+                    va="center", fontsize=14, color=INK)
+    ax.set_yticks(range(len(rows)), [t["names"][r["structure"]] for r in rows], fontsize=13)
+    ax.set_ylim(len(rows) - .5, -.5)
+    ax.set_xlim(0, 600)
+    ax.set_xticks([])
+    ax.spines["bottom"].set_visible(False)
+    save(fig, name + ".png", out)
+
+
+def fig_first_call_restore(t, out):
+    name = "first_call_restore"
+    rows = broadwell_rows(name)
+    fig, (ax,) = canvas(t, 4.9, left=1.85, right=.8, bottom=.3, grid=None)
+    colors = {"full": F.col("spinshadow"), "hot": REF, "base": F.col("spin")}
+    for i, r in enumerate(rows):
+        v = r["handler_ns"]
+        ax.barh(i, v, height=.62, color=colors.get(r["arm"], F.col("spinpf")))
+        ax.annotate(fnum(v), (v, i), xytext=(7, 0), textcoords="offset points", va="center", fontsize=14, color=INK)
+    ax.set_yticks(range(len(rows)), [t["arms"][r["arm"]] for r in rows], fontsize=13)
+    ax.set_ylim(len(rows) - .5, -.5)
+    ax.set_xlim(0, 480)
+    ax.set_xticks([])
+    ax.spines["bottom"].set_visible(False)
+    save(fig, name + ".png", out)
+
+
+def fig_first_call_counters(t, out):
+    name = "first_call_counters"
+    rows = broadwell_rows(name)
+    fig, (ax,) = canvas(t, 4.8, left=.5, right=.3, bottom=1.25, grid=None)
+    colors = [F.col("spin"), F.col("spinshadow")]
+    for i, r in enumerate(rows):
+        for dx, key, color in zip((-.19, .19), ("base", "full"), colors):
+            ax.bar(i + dx, r[key], width=.35, color=color)
+            ax.annotate(fnum(r[key], 1), (i + dx, r[key]), xytext=(0, 5), textcoords="offset points", ha="center",
+                        fontsize=13, color=INK)
+    ax.set_xticks(range(len(rows)), [t["events"][r["event"]] for r in rows], fontsize=13)
+    ax.set_yticks([])
+    ax.set_ylim(0, 21)
+    zero_line(ax)
+    series_key(fig, colors, t["series"])
+    save(fig, name + ".png", out)
+
+
+SLEEP_US = 2**20 / 1200  # the memory controller waits for 2^20 cycles of the 1200 MHz memory
+
+
+def fig_dram_threshold(t, out):
+    name = "dram_threshold"
+    rows = broadwell_rows(name)
+    fig, (ax,) = canvas(t, 4.9, left=.95, right=.35, bottom=.85)
+    x = [r["pause_us"] / 1000 for r in rows]
+    for key, color, label, dy in zip(("quiet_pct", "awake_pct"), (F.col("spin"), F.col("spinshadow")), t["series"],
+                                     (10, 10)):
+        y = [r[key] for r in rows]
+        ax.plot(x, y, color=color, linewidth=2.8, clip_on=False, zorder=3)
+        ax.annotate(label, (x[-1], y[-1]), xytext=(0, dy), textcoords="offset points", ha="right", fontsize=13.5,
+                    weight="bold", color=INK)
+    ax.axvline(SLEEP_US / 1000, color=REF, linestyle="--", linewidth=1.3, zorder=1)
+    ax.annotate(t["edge"], (SLEEP_US / 1000, 57), xytext=(-8, 0), textcoords="offset points", ha="right", va="center",
+                fontsize=14, color=INK)
+    ax.set_xscale("log")
+    ax.set_xticks([.2, .5, 1, 2, 5, 20], ["0,2", "0,5", "1", "2", "5", "20"])
+    ax.xaxis.set_minor_locator(ticker.NullLocator())
+    ax.set_xlim(.2, 20)
+    ax.set_ylim(0, 62)
+    ax.set_yticks([0, 20, 40, 60])
+    zero_line(ax)
+    ax.set_xlabel(t["xlabel"])
+    ax.set_ylabel(t["ylabel"])
+    save(fig, name + ".png", out)
+
+
+def fig_dram_events(t, out):
+    name = "dram_events"
+    rows = broadwell_rows(name)
+    fig, (ax,) = canvas(t, 4.8, left=.95, right=.3, bottom=.85)
+    for r in rows:
+        begin = r["since_read_us"]
+        late = begin + 100 > SLEEP_US
+        ax.bar((begin + 50) / 1000, r["slow_pct"], width=.086, color=F.col("spin") if late else REF)
+    ax.axvline(SLEEP_US / 1000, color=INK2, linestyle="--", linewidth=1.3)
+    ax.set_xticks([0, .5, 1, 1.5, 2])
+    ax.set_xlim(0, 2)
+    ax.set_ylim(0, 100)
+    ax.set_yticks([0, 25, 50, 75, 100])
+    comma_axis(ax, "x")
+    zero_line(ax)
+    ax.set_xlabel(t["xlabel"])
+    ax.set_ylabel(t["ylabel"])
+    save(fig, name + ".png", out)
+
+
+def fig_dram_awake(t, out):
+    name = "dram_awake"
+    rows = broadwell_rows(name)
+    fig, axes = canvas(t, 4.7, 2, left=.35, right=.3, bottom=.85, panel_titles=True, wspace=.16, sharey=False, grid=None)
+    colors = [F.col("spin"), F.col("spinshadow"), F.col("spinshadow")]
+    for ax, title, key, limit in zip(axes, t["panels"], ("slow_pct", "p99_ns"), (43, 2600)):
+        bars(ax, range(len(rows)), [r[key] for r in rows], colors, [t["modes"][r["mode"]] for r in rows], size=14.5)
+        ax.set_title(title)
+        ax.set_ylim(0, limit)
+        ax.set_yticks([])
+        zero_line(ax)
+    save(fig, name + ".png", out)
+
+
+def fig_shadow_age(t, out):
+    name = "shadow_age"
+    rows = broadwell_rows(name)
+    fig, (ax,) = canvas(t, 4.4, left=.4, right=.3, bottom=.95, grid=None)
+    bars(ax, range(len(rows)), [r["saving_ns"] for r in rows], [F.col("spinshadow")] + [REF] * 3,
+         [r["age_us"] for r in rows], size=15)
+    ax.set_ylim(0, 360)
+    ax.set_yticks([])
+    zero_line(ax)
+    ax.set_xlabel(t["xlabel"])
+    save(fig, name + ".png", out)
+
+
 # ---------------------------------------------------------------- main
 FIGS = [("period", fig_period), ("size", fig_size), ("online_system", fig_online), ("tick", fig_tick),
         ("l3_neighbour", fig_l3), ("counters_c6", fig_counters), ("prefetch_sleep", fig_prefetch_sleep),
         ("shadow_target_replay", fig_shadow_target_replay), ("prefetch_broadwell", fig_prefetch_broadwell),
         ("cat_broadwell", fig_cat_broadwell), ("active_dose_broadwell", fig_active_dose_broadwell),
         ("bitstamp_hybrid", fig_bitstamp_hybrid), ("bitstamp_addresses", fig_bitstamp_addresses),
-        ("nasdaq_warming", fig_nasdaq_warming)]
+        ("nasdaq_warming", fig_nasdaq_warming), ("penalty_parts", fig_penalty_parts),
+        ("first_call_restore", fig_first_call_restore), ("first_call_counters", fig_first_call_counters),
+        ("dram_threshold", fig_dram_threshold), ("dram_events", fig_dram_events), ("dram_awake", fig_dram_awake),
+        ("shadow_age", fig_shadow_age), ("structures", fig_structures)]
 
 
 def main():

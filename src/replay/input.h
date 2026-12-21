@@ -3,6 +3,7 @@
 #include "common/itch.h"
 #include "feed/recording.h"
 
+#include <memory>
 #include <stdexcept>
 
 namespace coldpath::replay {
@@ -31,20 +32,25 @@ void ForEachMessage(const TPacket& packet, F apply)
 
 struct TInput
 {
-    // All packet spans refer to the read-only mapping in Recording.
-    feed::TRecording Recording;
-    feed::TBlock Block;
-    uint16_t Target;
+    // Packet spans refer to the read-only mapping in Recording, or to Bytes for a Nasdaq day.
+    std::unique_ptr<feed::TRecording> Recording;
+    std::vector<uint8_t> Bytes;
+    feed::TBlock Block{};
+    uint16_t Target = 0;
     std::vector<TPacket> Snapshot;
     std::vector<TPacket> Packets;
     size_t Targets = 0;
 
     TInput(const std::string& path, size_t block, std::string_view watch, bool onlyTarget = false);
     void ReadPackets(uint64_t seconds);
+    // One window of a raw ITCH 5.0 day. Everything before it goes to the books first.
+    static TInput
+    Nasdaq(const std::string& path, std::string_view stock, uint64_t from, uint64_t seconds, bool onlyTarget);
 
 private:
-    bool OnlyTarget_;
-    size_t DataBegin_;
+    TInput() = default;
+    bool OnlyTarget_ = false;
+    size_t DataBegin_ = 0;
 };
 
 } // namespace coldpath::replay

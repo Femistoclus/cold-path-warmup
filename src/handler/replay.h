@@ -30,6 +30,17 @@ struct TProbe
 
 TProbe MakeProbe();
 void RunProbe(const TProbe& probe);
+
+// What the handler will need for a known next Add or Delete of the watched symbol. The live book stays as it was.
+struct TForecast
+{
+    std::array<const void*, 512> Lines{};
+    size_t Count = 0;
+    TProbe Probe{}; // A dry pair with the price and side of the event
+};
+
+bool Forecast(std::span<const uint8_t> message, TForecast& next);
 void CheckFeed();
+uint16_t WatchedLocate();
 
 } // namespace coldpath::handler

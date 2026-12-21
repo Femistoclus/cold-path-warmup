@@ -617,6 +617,11 @@ void CheckFeed()
     }
 }
 
+uint16_t WatchedLocate()
+{
+    return static_cast<uint16_t>(Strategy.Watch);
+}
+
 TProbe MakeProbe()
 {
     const OrderBook* book = WatchedBook();
@@ -632,6 +637,60 @@ void RunProbe(const TProbe& probe)
     Process(probe.Add);
     Process(probe.Delete);
     Strategy.DryRun = false;
+}
+
+bool Forecast(std::span<const uint8_t> message, TForecast& next)
+{
+    next.Count = 0;
+    const OrderBook* book = WatchedBook();
+    const bool add = message.size() == 36 && message[0] == 'A';
+    if (book == nullptr || (!add && (message.size() != 19 || message[0] != 'D'))) {
+        return false;
+    }
+    const uint64_t ref = itch::ReadBigEndian(message.data() + 11, 8);
+    if (add) {
+        if (Market.GetOrder(ref) != nullptr) {
+            return false;
+        }
+        // The pools and the hash table are LIFO: a dry Add and Delete of the same id show the addresses to come.
+        Strategy.DryRun = true;
+        Process(message);
+    }
+    const auto* order = static_cast<const OrderNode*>(Market.GetOrder(ref));
+    if (order == nullptr) {
+        Strategy.DryRun = false;
+        return false;
+    }
+    TLineCollector lines(next.Lines);
+    lines.AddBookPath(*book, true);
+    lines.Add(book->best_bid()->OrderList.back(), sizeof(OrderNode));
+    lines.Add(book->best_ask()->OrderList.back(), sizeof(OrderNode));
+    lines.Add(reinterpret_cast<const char*>(order) - 16, sizeof(OrderNode) + 16);
+    lines.Add(order->prev, sizeof(OrderNode));
+    lines.Add(order->next, sizeof(OrderNode));
+    lines.Add(&*Market.orders().find(ref), 64);
+    for (const LevelNode* level = order->Level; level != nullptr; level = level->parent) {
+        lines.Add(level, sizeof(LevelNode));
+    }
+    next.Count = lines.Size();
+
+    itch::TStockName stock;
+    std::memcpy(stock.data(), book->symbol().Name, stock.size());
+    const auto locate = static_cast<uint16_t>(book->symbol().Id);
+    const auto dryAdd = itch::AddOrder(Feed.LastTs,
+        locate,
+        ShadowRef,
+        order->IsBuy() ? 'B' : 'S',
+        static_cast<uint32_t>(order->LeavesQuantity),
+        stock,
+        static_cast<uint32_t>(order->Price));
+    std::ranges::copy(dryAdd.Bytes(), next.Probe.Add.begin());
+    std::ranges::copy(itch::OrderDelete(Feed.LastTs, locate, ShadowRef).Bytes(), next.Probe.Delete.begin());
+    if (add) {
+        Process(itch::OrderDelete(Feed.LastTs, locate, ref).Bytes());
+        Strategy.DryRun = false;
+    }
+    return true;
 }
 
 bool Shadow()

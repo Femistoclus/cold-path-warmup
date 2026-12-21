@@ -20,13 +20,18 @@ public:
 
     size_t Push(const TPacket& packet, size_t tail)
     {
-        const size_t depth = tail - Head_.load(std::memory_order_acquire);
+        const size_t depth = Depth(tail);
         if (depth >= Capacity) {
             return 0;
         }
         Slots_[tail % Capacity] = {&packet, Now()};
         Tail_.store(tail + 1, std::memory_order_release);
         return depth + 1;
+    }
+
+    size_t Depth(size_t tail) const
+    {
+        return tail - Head_.load(std::memory_order_acquire);
     }
 
     bool Empty(size_t head) const

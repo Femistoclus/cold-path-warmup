@@ -74,6 +74,13 @@ def test(replay, benchmark, tmp):
                     i for i in range(1, 17) if scope == "all" or (i - 1) % 4 >= 2
                 ]
                 assert row["p99_ns"] >= row["p95_ns"] > 0
+    if len(cpus) >= 2:
+        # Neither the copies in the cache nor the reads of the memory may change the answers.
+        pair = ["--producer", str(cpus[0]), "--consumer", str(cpus[1]), "--out", tmp / "samples.csv"]
+        for extra in (["--fresh"], ["--wake-dram-us", "500"]):
+            row = json.loads(subprocess.check_output([*command, "--scope", "one", *pair, *extra]))
+            assert row["packets"] == 8 and row["backlog"] == 0
+            assert all(row[k] == audit[k] for k in ("orders", "signals"))
     for extra in (["--block", "2"], ["--mode", "invalid"], ["--watch", "unknown"]):
         result = subprocess.run([*command, "--audit", *extra], check=False, capture_output=True)
         assert result.returncode == 1 and result.stderr
